@@ -1,0 +1,347 @@
+================================================================================
+  SMOSINT — Social Media OSINT Archival Platform
+  Full System Architecture & Business Design
+================================================================================
+  Domain:        smosint.com
+  Document:      Architecture v1.0
+  Purpose:       Let users archive publicly accessible content (photos/videos)
+                 from social media accounts for OSINT, journalism, research,
+                 and personal archival — delivered as a downloadable ZIP or
+                 via email link. We charge for COMPUTE & CONVENIENCE, never
+                 for the content itself.
+================================================================================
+
+
+--------------------------------------------------------------------------------
+0. LEGAL / POSITIONING NOTE (read first)
+--------------------------------------------------------------------------------
+- Scope is PUBLIC, UNAUTHENTICATED data only. No login-walled scraping, no
+  bypassing access controls (keeps us clear of the CFAA per hiQ v. LinkedIn and
+  Meta v. Bright Data).
+- We do NOT resell content. The user pays for the processing/archival service.
+  Content copyright stays with its owner.
+- Provide a clear ToS + acceptable-use policy: archival/research/OSINT use,
+  user is responsible for how they use downloaded material.
+- Honor robots.txt where reasonable, apply rate limits, and offer a takedown/
+  abuse contact. This is good hygiene and good for the resume narrative.
+
+
+--------------------------------------------------------------------------------
+1. HIGH-LEVEL OVERVIEW
+--------------------------------------------------------------------------------
+A user visits smosint.com, enters a target username, picks a platform
+(Instagram / TikTok / Facebook / X / etc.), optionally applies filters
+(hashtag, date range, media type, or hand-picks items), and submits a job.
+
+The job is queued. A fleet of worker "agents" running in the cloud picks it up,
+downloads the public media in parallel, packages it into a ZIP, stores it in
+object storage, and notifies the user — who can download it directly from the
+site (preferred, feels safer) or receive a secure expiring link by email.
+
+  USER ──> Web App ──> API ──> Job Queue ──> Worker Fleet (N agents)
+                                                   │
+                                                   ▼
+                                        Object Storage (ZIP)
+                                                   │
+                                   ┌───────────────┴───────────────┐
+                                   ▼                               ▼
+                        In-site Download Link            Email (expiring link)
+
+
+--------------------------------------------------------------------------------
+2. ASCII ARCHITECTURE DIAGRAM (AWS)
+--------------------------------------------------------------------------------
+
+                                  ┌──────────────┐
+                                  │   End User    │
+                                  │  (browser)    │
+                                  └──────┬───────┘
+                                         │ HTTPS
+                                         ▼
+                              ┌────────────────────┐
+                              │   Route 53 (DNS)    │  smosint.com
+                              └─────────┬──────────┘
+                                        │
+                                        ▼
+                              ┌────────────────────┐
+                              │     CloudFront      │  (CDN + TLS via ACM)
+                              │  + AWS WAF (shield) │
+                              └───┬────────────┬───┘
+                    static assets │            │ /api/*
+                                  ▼            ▼
+                        ┌──────────────┐   ┌────────────────────────┐
+                        │  S3 (static   │   │  Application Load       │
+                        │  React site)  │   │  Balancer (ALB)         │
+                        └──────────────┘   └───────────┬────────────┘
+                                                       │
+                                                       ▼
+                                          ┌────────────────────────┐
+                                          │   API Service           │
+                                          │  ECS Fargate / Lambda   │
+                                          │  (FastAPI / Node)       │
+                                          └───┬───────────┬────────┘
+                                              │           │
+                              writes job      │           │ reads/writes
+                                              ▼           ▼
+                                   ┌──────────────┐  ┌──────────────────┐
+                                   │  SQS Queue    │  │  DynamoDB         │
+                                   │  (jobs)       │  │  (job status,     │
+                                   └──────┬───────┘  │   users, billing) │
+                                          │          └──────────────────┘
+                            poll & scale  │
+                                          ▼
+                        ┌────────────────────────────────────────────┐
+                        │     WORKER FLEET (the "agents")             │
+                        │  ECS on EC2 Spot  /  Fargate Spot           │
+                        │  Auto Scaling Group, 1..N containers        │
+                        │  each = headless downloader (yt-dlp /       │
+                        │  gallery-dl / platform module)              │
+                        │  + rotating proxy pool for resilience       │
+                        └───────┬───────────────────────────┬───────┘
+                                │ download media            │ package
+                                ▼                           ▼
+                       ┌──────────────┐            ┌──────────────────┐
+                       │  Proxy Pool   │            │  S3 (artifacts:   │
+                       │  (residential │            │  raw media + ZIP) │
+                       │  / datacenter)│            │  lifecycle: auto  │
+                       └──────────────┘            │  delete after N d) │
+                                                    └────────┬─────────┘
+                                                             │
+                                       on completion: update DynamoDB
+                                                             │
+                                   ┌─────────────────────────┴───────────┐
+                                   ▼                                     ▼
+                         ┌──────────────────┐                 ┌──────────────────┐
+                         │  In-site download │                 │  Amazon SES       │
+                         │  (presigned URL)  │                 │  (email link)     │
+                         └──────────────────┘                 └──────────────────┘
+
+        Cross-cutting: CloudWatch (logs/metrics/alarms), Cognito (auth),
+        Stripe (payments), Secrets Manager (keys), EventBridge (scheduling).
+
+
+--------------------------------------------------------------------------------
+3. FRONTEND
+--------------------------------------------------------------------------------
+Stack:        React + TypeScript + Vite, Tailwind CSS for a clean modern UI.
+Hosting:      Built to static files, hosted on S3, served via CloudFront CDN.
+Auth UI:      AWS Cognito (email/password + Google login) or Clerk/Auth0.
+
+Key screens / flow:
+  1) Landing page  — value prop, "Archive any public account", search box.
+  2) Job builder:
+       - Username / profile URL input
+       - Platform selector (Instagram, TikTok, Facebook, X, YouTube, ...)
+       - Media type: photos / videos / both
+       - Filters: hashtag (e.g. #technology), date range, min resolution,
+         max item count.
+  3) Preview & select (the "customization" you wanted):
+       - Worker does a lightweight "index" pass first, returns thumbnails +
+         metadata. User checkboxes the exact items to download (select all /
+         filter / hand-pick).
+  4) Delivery choice:
+       - "Download here when ready" (default, feels safest) OR
+       - "Email me a link"
+  5) Payment (if over the free tier) — Stripe Checkout.
+  6) Progress page — live status (queued → indexing → downloading X/Y →
+     zipping → ready) via WebSocket or polling.
+  7) Download page — big "Download ZIP" button + expiry countdown.
+
+UX niceties:
+  - Real-time progress bar fed by job-status updates.
+  - Resume/retry a failed job.
+  - History of past jobs per account.
+
+
+--------------------------------------------------------------------------------
+4. BACKEND / API
+--------------------------------------------------------------------------------
+Service:      ECS Fargate container (FastAPI in Python is ideal here because
+              the scraping ecosystem — yt-dlp, gallery-dl, instaloader — is
+              Python). Lambda is an alternative for low traffic.
+Behind:       Application Load Balancer (ALB) for HTTPS, health checks, and
+              horizontal scaling of API containers.
+
+Core endpoints:
+  POST /api/jobs            create a job (returns job_id, pricing estimate)
+  GET  /api/jobs/{id}       status + progress + item index
+  POST /api/jobs/{id}/select   submit chosen items after preview
+  POST /api/jobs/{id}/pay   create Stripe checkout session
+  GET  /api/jobs/{id}/download  returns a presigned S3 URL (auth-checked)
+  GET  /api/me/jobs         list user's jobs
+
+Job lifecycle / state machine (stored in DynamoDB):
+  CREATED → INDEXING → AWAITING_SELECTION → AWAITING_PAYMENT →
+  QUEUED → DOWNLOADING → ZIPPING → READY → DELIVERED → EXPIRED
+  (+ FAILED with retry)
+
+Data stores:
+  - DynamoDB:  users, jobs, items, billing ledger. Fast, serverless, cheap.
+  - S3:        raw media (temp) + final ZIP. Lifecycle rule auto-deletes
+               artifacts after e.g. 7 days (privacy + cost).
+  - Secrets Manager: proxy creds, Stripe keys, SES creds.
+
+
+--------------------------------------------------------------------------------
+5. THE WORKER FLEET ("AGENTS") — PARALLEL DOWNLOADING
+--------------------------------------------------------------------------------
+This is the heart of "make it faster with 10+ agents".
+
+Design:
+  - Each agent = a containerized downloader (Docker image with yt-dlp +
+    gallery-dl + custom per-platform modules).
+  - Workers run on ECS backed by EC2 SPOT instances (or Fargate Spot) inside
+    an Auto Scaling Group → up to ~70% cheaper than on-demand. Spot is perfect
+    here because jobs are restartable/idempotent; if an instance is reclaimed,
+    the SQS message reappears and another worker resumes.
+
+Two levels of parallelism:
+  (a) Across jobs: ASG scales the number of worker containers based on SQS
+      queue depth (CloudWatch alarm → scaling policy). Busy = more agents.
+  (b) Within one job: a single large account (say 500 photos) is sharded.
+      The "index" pass produces a list of N media URLs; these are split into
+      chunks and downloaded concurrently by a pool of async workers/threads
+      (e.g. 10–20 concurrent downloads per container), respecting per-domain
+      rate limits to avoid bans.
+
+Resilience / anti-blocking:
+  - Rotating proxy pool (datacenter for cheap targets, residential for the
+    strict ones). Store in Secrets Manager; rotate per request.
+  - Exponential backoff + jitter on 429/403.
+  - Per-platform module pattern: each site is a plug-in (download_instagram,
+    download_tiktok, ...). When one platform changes its layout, you fix one
+    module; the core pipeline is untouched. THIS is the key design decision
+    for long-term maintainability.
+  - Idempotent jobs: safe to retry; partial progress checkpointed in S3.
+
+Scaling math example (500 photos):
+  1 agent @ ~1 img/sec serial          ≈ 8.3 min
+  1 agent @ 15 concurrent              ≈ 35 sec
+  Splitting across 3 agents x 15 conc. ≈ 12–15 sec (network-bound)
+  → "10+ agents" mainly helps THROUGHPUT across many simultaneous users,
+    while in-job concurrency handles single large accounts.
+
+
+--------------------------------------------------------------------------------
+6. PACKAGING & DELIVERY
+--------------------------------------------------------------------------------
+  - After download, a worker streams files into a ZIP and uploads to S3
+    (multipart upload for large archives).
+  - DELIVERY OPTION A (default): in-site download.
+       API issues a presigned S3 URL (e.g. valid 24–72h). User clicks
+       "Download ZIP". Feels safest — nothing leaves until they grab it.
+  - DELIVERY OPTION B: email.
+       Amazon SES sends a clean, professional templated email with a secure
+       expiring link (NOT the file as an attachment — links scale better and
+       avoid the 10MB attachment limit).
+  - S3 lifecycle policy deletes the ZIP + raw media after N days for privacy
+    and to control storage costs.
+
+Sample SES email tone (HTML template):
+  Subject: Your smosint archive is ready ✅
+  Body:    "Hi — your archive of @username (482 items, 1.3 GB) is ready.
+            It will be available for 72 hours. [ Download archive ]
+            Thanks for using smosint."
+
+
+--------------------------------------------------------------------------------
+7. SECURITY, AUTH & OBSERVABILITY
+--------------------------------------------------------------------------------
+  - Auth:        Cognito (or Clerk/Auth0). JWT on API calls.
+  - Edge:        AWS WAF on CloudFront — block abusive IPs, rate-limit,
+                 basic bot protection.
+  - Secrets:     AWS Secrets Manager (no keys in code).
+  - Network:     Workers in private subnets; NAT/proxy for egress; ALB in
+                 public subnet. VPC isolation.
+  - Monitoring:  CloudWatch dashboards + alarms (queue depth, error rate,
+                 spot reclaim rate, cost). Optional Sentry for app errors.
+  - Privacy:     Auto-delete artifacts; don't log media; encrypt S3 (SSE).
+
+
+--------------------------------------------------------------------------------
+8. PRICING MODEL
+--------------------------------------------------------------------------------
+Principle: charge for COMPUTE + CONVENIENCE, in clear, friendly units.
+
+Free tier (hook):
+  - First 20 items per account free (your idea — good for conversion).
+  - Lets users try before paying; great for word-of-mouth.
+
+Pay-as-you-go:
+  - Photos: ~$0.02 / item beyond the free 20  (your "2 cent/pic" instinct).
+  - Videos: ~$0.05–0.10 / item (bigger files, more compute/bandwidth).
+  - Optional small "rush" fee for priority queue (more agents assigned).
+
+Subscriptions (better margins, predictable revenue):
+  - Hobby    $9/mo   — up to ~2,000 items/mo, standard speed.
+  - Pro      $29/mo  — up to ~10,000 items/mo, priority queue, filters,
+                       saved jobs, longer link expiry.
+  - Investigator/Team $99/mo — high volume, API access, bulk jobs,
+                       multiple accounts at once.
+
+Why this works:
+  - Free tier drives signups.
+  - Per-item captures one-off users.
+  - Subscriptions monetize the OSINT/journalist/researcher power users who
+    archive constantly — your actual core audience.
+
+Unit economics (rough): your real cost per job is mostly bandwidth (S3
+egress ~$0.09/GB) + spot compute (cheap) + proxies. A 1 GB archive costs
+you well under ~$0.15 to produce; pricing above leaves healthy margin.
+
+Payments: Stripe Checkout + Stripe Billing for subscriptions. (Note: pick a
+processor-friendly description — "media archival service" — and keep ToS
+clean to avoid payment friction.)
+
+
+--------------------------------------------------------------------------------
+9. DOMAIN NAME FEEDBACK — smosint.com
+--------------------------------------------------------------------------------
+Verdict: GOOD. Short, brandable, and "OSINT" signals the audience instantly.
+  + Memorable, easy to type, .com is the gold standard.
+  + "sm" = social media, "osint" = open-source intelligence → on-message.
+  - Minor: "smosint" isn't instantly parseable on first read; lean on a
+    tagline to clarify, e.g.:
+       "smosint — Social Media OSINT. Archive any public account."
+  - Grab the socials (@smosint) and consider smosint.io/.app as redirects.
+Overall: keep it. It's a strong, professional name for this product.
+
+
+--------------------------------------------------------------------------------
+10. SUGGESTED BUILD ROADMAP (MVP → scale)
+--------------------------------------------------------------------------------
+Phase 1 (MVP, 1 platform):
+  - Static React site + FastAPI on Fargate + SQS + 1 worker image.
+  - Support ONE platform end-to-end (Instagram or TikTok) using yt-dlp/
+    gallery-dl. Delivery = in-site presigned download. No payments yet.
+
+Phase 2 (productize):
+  - Add Cognito auth, DynamoDB job history, Stripe free tier + per-item.
+  - Add the preview/select screen and basic filters (hashtag/date).
+  - Add SES email delivery.
+
+Phase 3 (scale + resilience):
+  - ECS on Spot + Auto Scaling on queue depth (the "10+ agents").
+  - Proxy rotation, retries, per-platform plug-in modules for more sites.
+  - WAF, dashboards, alarms, cost monitoring.
+
+Phase 4 (polish for resume/launch):
+  - Subscriptions, team plans, API access, infra-as-code (Terraform/CDK),
+    CI/CD pipeline. Write it up — this is a standout portfolio project.
+
+
+--------------------------------------------------------------------------------
+11. WHY THIS IS A GREAT PROJECT (resume angle)
+--------------------------------------------------------------------------------
+This demonstrates, in one project:
+  - Distributed systems: queue-based async pipeline with autoscaling workers.
+  - Cost engineering: spot instances, lifecycle policies, serverless DBs.
+  - Cloud breadth: CloudFront, S3, ALB, ECS, SQS, DynamoDB, SES, Cognito,
+    WAF, CloudWatch, Secrets Manager — a full AWS tour.
+  - Real product thinking: pricing, UX, legal/compliance awareness.
+  - Resilience engineering: retries, idempotency, proxy rotation, plug-ins.
+That's a genuinely impressive, end-to-end, real-world system. Build it.
+
+================================================================================
+  END OF DOCUMENT
+================================================================================
