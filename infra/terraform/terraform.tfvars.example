@@ -1,0 +1,13 @@
+# Copy to terraform.tfvars and fill in. Do NOT commit terraform.tfvars.
+
+aws_region   = "eu-central-1"
+environment  = "dev"
+project_name = "smosint"
+
+# Set these AFTER you build & push your images to the ECR repos created here.
+# (First apply with them empty to create the repos, push, then set + re-apply.)
+api_image    = ""
+worker_image = ""
+
+worker_desired_count    = 1
+artifact_retention_days = 7
