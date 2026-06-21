@@ -1,0 +1,131 @@
+================================================================================
+  SMOSINT - Next Steps, Costs, Timeline & Outlook
+================================================================================
+  Project:  smosint (smosint.com) - Social Media OSINT archival platform
+  Repo:     https://github.com/usmanfofficial/smosint
+  Purpose:  A working plan for what to build next, what it will cost, how long
+            it will take, and how good it can realistically become.
+================================================================================
+
+
+--------------------------------------------------------------------------------
+1. NEXT STEPS (in order)
+--------------------------------------------------------------------------------
+The key discipline: DON'T build the fancy parts until the boring core works.
+A working "Instagram -> ZIP" flow beats a beautiful UI with no backend.
+
+  1) BUILD THE WORKER FIRST, LOCALLY.
+     The whole product lives or dies on the scraper. Before touching AWS, write
+     a small Python script that takes a public profile URL and downloads its
+     media with gallery-dl (photos) and yt-dlp (videos). Get ONE platform
+     working end-to-end on your laptop (Instagram or TikTok). If this works
+     reliably, everything else is just plumbing.
+
+  2) WRAP IT IN A WORKER LOOP.
+     Make it: read a job -> download -> zip -> upload to S3 -> mark done.
+     Containerize it (Dockerfile).
+
+  3) BUILD THE MINIMAL API.
+     FastAPI with 3 endpoints: create job, check status, get download link.
+     Containerize it.
+
+  4) DEPLOY THE TERRAFORM (already written in infra/terraform).
+     Push both images to ECR, set the image vars, run `terraform apply`.
+     Now you have a live pipeline.
+
+  5) BUILD A TINY FRONTEND.
+     One page: username + platform + submit + progress + download button.
+     Plain React. Host on the S3/CloudFront you already provisioned.
+
+  6) THEN ITERATE.
+     Phase 2: accounts, payments, preview/select, email delivery.
+     Phase 3: Spot instances + autoscaling + more platforms.
+
+
+--------------------------------------------------------------------------------
+2. COST BREAKDOWN
+--------------------------------------------------------------------------------
+
+DOMAIN
+  - smosint.com: ~$10-15/year (Cloudflare or Namecheap are cheapest, near
+    cost). Renews similarly.
+
+TERRAFORM
+  - Free. It's open-source. Remote state in S3 + DynamoDB lock costs pennies
+    (<$1/mo).
+
+AWS - DEVELOPMENT PHASE (low traffic)
+  - The two things that cost money EVEN WHEN IDLE:
+      * NAT Gateway ~$32/mo
+      * ALB (load balancer) ~$16-22/mo
+    So leaving the full stack running ~= $50/month.
+  - Everything else (Fargate, S3, DynamoDB on-demand, SQS, CloudFront, ECR) is
+    pay-per-use and basically pennies while testing.
+  - MONEY-SAVING TIPS:
+      * Run `terraform destroy` when not actively working (drops to ~$0).
+      * For dev, swap ALB + NAT for API Gateway + Lambda to get near-$0 idle.
+      * Realistically you can develop this for $5-15/month if you tear down
+        between sessions.
+
+AWS - WITH REAL USERS (the variable costs that matter)
+  - S3 egress: ~$0.09/GB. Every ZIP a user downloads costs bandwidth. A 1 GB
+    archive ~= $0.09. This is your main per-job cost.
+  - SES email: $0.10 per 1,000 emails (negligible).
+  - THE HIDDEN BIG ONE - PROXIES. To scrape at scale without getting blocked,
+    you'll eventually need residential proxies: ~$50-500/month depending on
+    volume. This is the real ongoing cost of this kind of product, not the AWS
+    bill. For an MVP/portfolio you can skip proxies and accept occasional
+    blocks.
+
+REALISTIC TOTALS
+  - Portfolio build only: ~$15 domain + ~$20-40 total AWS over a couple months
+    if you destroy between sessions.
+  - Live service with users: budget $80-300/month once proxies + bandwidth
+    kick in.
+
+
+--------------------------------------------------------------------------------
+3. TIME ESTIMATE
+--------------------------------------------------------------------------------
+Solo, part-time, while learning AWS:
+
+  - Phase 1 MVP (one platform, live pipeline):
+        ~20-40 hours  ->  2-4 weekends.
+  - Phase 2 (auth, payments, preview/select, email):
+        ~40-60 hours  ->  3-5 weeks part-time.
+  - Phase 3 (Spot, autoscaling, more platforms, resilience):
+        ongoing; per-platform scrapers are a permanent maintenance trickle.
+
+Summary:
+  - Genuinely usable, demo-able product in ~1 month of weekends.
+  - Polished mini-SaaS in ~3 months part-time.
+
+
+--------------------------------------------------------------------------------
+4. HOW GOOD CAN THIS BE?
+--------------------------------------------------------------------------------
+
+AS A RESUME / PORTFOLIO PIECE: EXCELLENT - TOP-TIER.
+  A working async, queue-based, autoscaling cloud pipeline touching ~12 AWS
+  services, with real cost engineering and product thinking, is exactly what
+  cloud/backend/DevOps interviewers want to see. Far more impressive than the
+  usual to-do app. This alone justifies building it.
+
+AS A REAL PRODUCT: A SOLID NICHE TOOL, WITH A CEILING.
+  There's genuine demand (OSINT folks, journalists, researchers, account-
+  archivers). The honest limits:
+    - Permanent arms race with platform anti-scraping; scrapers break and need
+      fixing.
+    - Proxy + bandwidth costs set your margins.
+    - Payment processors can be fussy about this category.
+
+HONEST TAKE
+  Treat it primarily as a flagship portfolio project that ALSO happens to be a
+  usable tool. With that framing it's a clear win - high learning value, real
+  functionality, great story to tell, and low cost to build. If a real user
+  base shows up, that's upside. Build the Phase 1 core, get it working for one
+  platform, and you'll already have something you're proud to show.
+
+================================================================================
+  END OF DOCUMENT
+================================================================================
