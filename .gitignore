@@ -1,0 +1,21 @@
+# OS / editor
+.DS_Store
+.vscode/
+*.swp
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# Node / frontend build
+node_modules/
+dist/
+build/
+.env
+.env.*
+
+# Logs
+*.log
