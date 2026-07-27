@@ -53,22 +53,6 @@ it neatly, and hands you a clean archive: fast, organized, and ready to keep.
 
 ---
 
-## Pricing
-
-Simple and fair: you pay for the **processing**, never for the content.
-
-- **Free**: your first **20 items per account** are on us.
-- **Pay as you go**: ~**$0.02 / photo** and ~**$0.05-0.10 / video** beyond the
-  free tier.
-- **Subscriptions** for power users:
-  - **Hobby**: $9/mo
-  - **Pro**: $29/mo (priority speed, filters, saved jobs)
-  - **Investigator / Team**: $99/mo (high volume, API access, bulk jobs)
-
-*(Pricing is indicative and may change.)*
-
----
-
 ## Responsible use
 
 smosint only accesses **public, unauthenticated** content: it never logs into
